@@ -495,6 +495,12 @@ MAXJOBSPERIP = 10
 # BWA: allow up to X mismatches
 maxMMs = 4
 
+# "ultra-sensitive mode": checkbox on the input form. Searches off-targets up to
+# ULTRA_maxMMs mismatches instead of maxMMs. This is a lot slower, so it is only
+# allowed for very short input sequences, see ULTRA_MAXSEQLEN.
+ULTRA_maxMMs = 5
+ULTRA_MAXSEQLEN = 50
+
 # maximum number of occurences in the genome to get flagged as repeats.
 # This is used in bwa samse, when converting the same file
 # and for warnings in the table output.
@@ -7486,8 +7492,12 @@ def printTableHead(
         print("</th>")
 
     print(
-        '<th data-col-id="offtargets" style="top: 0; z-index:2; box-shadow: inset -1px 0 black; width:%dpx; border-bottom:none"><a href="crispor.py?batchId=%s&sortBy=offCount" class="tooltipster" title="Click to sort the table by number of off-targets">Off-targets for <br>0-1-2-3-4 mismatches<br></a><span style="color:grey">+ next to PAM </span>'
-        % (colWidths["offTargets"], batchId)
+        '<th data-col-id="offtargets" style="top: 0; z-index:2; box-shadow: inset -1px 0 black; width:%dpx; border-bottom:none"><a href="crispor.py?batchId=%s&sortBy=offCount" class="tooltipster" title="Click to sort the table by number of off-targets">Off-targets for <br>%s mismatches<br></a><span style="color:grey">+ next to PAM </span>'
+        % (
+            colWidths["offTargets"],
+            batchId,
+            "-".join([str(x) for x in range(0, maxMMs + 1)]),
+        )
     )
 
     altPamsHelp = [pam]
@@ -12736,6 +12746,8 @@ def printForm(params):
         Enter a single genomic sequence, &lt; %d bp, typically an exon
         <img src="%simage/info-small.png" title="CRISPOR conserves the lowercase and uppercase format of your sequence, allowing to highlight sequence features of interest such as ATG or STOP codons.<br>Avoid using cDNA sequences as input, CRISPR guides that straddle splice sites are unlikely to work.<br>You can paste a single >23bp sequence and even multiple sequences, separated by N characters." class="tooltipster">
     <br>
+    <label><input type="checkbox" name="ultraSensitive" value="1"> ultra-sensitive mode</label>
+    <br>
     <small><a href="javascript:clearInput()">Clear Box</a> - </small>
     <small><a href="javascript:resetToExample()">Reset to default</a></small>
     <!--
@@ -13182,11 +13194,16 @@ def findAllPams(seq, pam, exonId=None):
     return startDict, endSet
 
 
-def newBatch(batchName, seq, org, pam, noPerfectMatch):
+def newBatch(batchName, seq, org, pam, noPerfectMatch=False, ultraSensitive=False):
     """obtain a batch ID and write seq/org/pam to their files.
     Return batchId.
     """
-    batchId = makeTempBase(seq, org, pam, batchName)
+    # ultra-sensitive searches must not reuse the batch of a normal search of the
+    # same sequence, so the flag is part of the hash
+    hashName = batchName
+    if ultraSensitive:
+        hashName += "-ultraSensitive"
+    batchId = makeTempBase(seq, org, pam, hashName)
     batchBase = join(batchDir, batchId)
     jsonFname = batchBase + ".json"
 
@@ -13201,6 +13218,8 @@ def newBatch(batchName, seq, org, pam, noPerfectMatch):
     batchData["posStr"] = ""
     if noPerfectMatch:
         batchData["noPerfectMatch"] = noPerfectMatch
+    if ultraSensitive:
+        batchData["ultraSensitive"] = True
 
     writeBatchAsDict(batchData, batchId)
     return batchId
@@ -13411,6 +13430,13 @@ def getOfftargets(seq, org, pamDesc, batchId, startDict, queue):
     otBedFname = batchBase + ".bed.gz"
 
     batchInfo = readBatchAsDict(batchId)
+
+    # ultra-sensitive mode: search (and later parse and count) more mismatches.
+    # This runs in the CGI process and in the queue worker, both of which call
+    # this function, so both end up with the same value of maxMMs.
+    if batchInfo and batchInfo.get("ultraSensitive"):
+        global maxMMs
+        maxMMs = ULTRA_maxMMs
 
     flagFile = batchBase + ".running"
     if isfile(flagFile):
@@ -14423,6 +14449,9 @@ def crisprSearch(params):
         # allow to use the coordinates of the best match as posStr
         noPerfectMatch = params.get("noPerfectMatch")
 
+        # "ultra-sensitive mode" checkbox on the input form
+        ultraSensitive = bool(params.get("ultraSensitive"))
+
         if multipam or multiseq:
             if multipam:
                 assist = params["assist"]
@@ -14501,8 +14530,25 @@ def crisprSearch(params):
                     isWarn=True,
                 )
 
+            elif ultraSensitive and len(seq) > ULTRA_MAXSEQLEN:
+                errAbort(
+                    "You have checked the 'ultra-sensitive mode' option. In this mode, "
+                    "off-targets are searched up to %d mismatches, which is a lot slower "
+                    "than the usual %d mismatches. It is therefore limited to input "
+                    "sequences of at most %d bp, but your sequence is %d bp long. "
+                    "Please use a shorter sequence or switch off the ultra-sensitive "
+                    "mode." % (ULTRA_maxMMs, maxMMs, ULTRA_MAXSEQLEN, len(seq))
+                )
+
             else:
-                batchId = newBatch(newBatchName, seq, org, pamDesc, noPerfectMatch)
+                batchId = newBatch(
+                    newBatchName,
+                    seq,
+                    org,
+                    pamDesc,
+                    noPerfectMatch,
+                    ultraSensitive=ultraSensitive,
+                )
 
         print("<script>")
         print(
