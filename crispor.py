@@ -501,6 +501,12 @@ maxMMs = 4
 ULTRA_maxMMs = 5
 ULTRA_MAXSEQLEN = 50
 
+# the value of maxMMs for a normal, non-ultra-sensitive search. getOfftargets()
+# sets maxMMs to either this value or ULTRA_maxMMs for every batch it handles:
+# the queue worker processes many batches in a row in a single process, so an
+# ultra-sensitive batch must not leave maxMMs raised for the batches after it.
+defaultMaxMMs = maxMMs
+
 # maximum number of occurences in the genome to get flagged as repeats.
 # This is used in bwa samse, when converting the same file
 # and for warnings in the table output.
@@ -13433,10 +13439,14 @@ def getOfftargets(seq, org, pamDesc, batchId, startDict, queue):
 
     # ultra-sensitive mode: search (and later parse and count) more mismatches.
     # This runs in the CGI process and in the queue worker, both of which call
-    # this function, so both end up with the same value of maxMMs.
+    # this function, so both end up with the same value of maxMMs. maxMMs is set
+    # for every batch, not only for the ultra-sensitive ones, as the queue worker
+    # keeps the value of the batch it handled before.
+    global maxMMs
     if batchInfo and batchInfo.get("ultraSensitive"):
-        global maxMMs
         maxMMs = ULTRA_maxMMs
+    else:
+        maxMMs = defaultMaxMMs
 
     flagFile = batchBase + ".running"
     if isfile(flagFile):
@@ -28496,8 +28506,10 @@ def handleOptions(options):
         ALTPAMMINSCORE = options.minAltPamScore
 
     if options.mismatches:
-        global maxMMs
+        # defaultMaxMMs, not just maxMMs: getOfftargets() resets maxMMs to it
+        global maxMMs, defaultMaxMMs
         maxMMs = options.mismatches
+        defaultMaxMMs = options.mismatches
 
     if options.bowtie:
         global useBowtie
